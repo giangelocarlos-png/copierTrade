@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b0f14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Lucid Copier</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Login -->
+  <div id="login" class="screen">
+    <div class="login-box">
+      <div class="logo">⚡</div>
+      <h1>Lucid Copier</h1>
+      <p class="muted">One brain. Every account.</p>
+      <input id="passcode" type="password" inputmode="text" placeholder="Passcode" autocomplete="current-password" />
+      <button id="loginBtn" class="btn primary">Unlock</button>
+      <p id="loginErr" class="err"></p>
+    </div>
+  </div>
+
+  <!-- App -->
+  <div id="app" class="screen hidden">
+    <header>
+      <span class="logo-sm">⚡ Lucid Copier</span>
+      <span id="connBadge" class="badge">0 accounts</span>
+    </header>
+
+    <main>
+      <!-- TRADE -->
+      <section id="tab-trade" class="tab">
+        <div class="card">
+          <label class="lbl">Symbol</label>
+          <input id="symbol" type="text" placeholder="e.g. MNQU6" autocapitalize="characters" autocomplete="off" />
+          <div class="chips" id="symbolChips">
+            <button data-sym="MNQ">MNQ</button><button data-sym="NQ">NQ</button>
+            <button data-sym="MES">MES</button><button data-sym="ES">ES</button>
+            <button data-sym="MGC">MGC</button><button data-sym="GC">GC</button>
+            <button data-sym="MCL">MCL</button><button data-sym="CL">CL</button>
+          </div>
+          <p class="hint">Tap a root, then add the contract month (e.g. MNQ → MNQU6).</p>
+
+          <div class="row">
+            <div class="col">
+              <label class="lbl">Quantity</label>
+              <div class="stepper">
+                <button id="qtyMinus">−</button>
+                <input id="qty" type="number" inputmode="numeric" min="1" value="1" />
+                <button id="qtyPlus">+</button>
+              </div>
+            </div>
+            <div class="col">
+              <label class="lbl">Type</label>
+              <select id="orderType">
+                <option>Market</option>
+                <option>Limit</option>
+                <option>Stop</option>
+                <option>StopLimit</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="row hidden" id="priceRow">
+            <div class="col hidden" id="limitCol">
+              <label class="lbl">Limit price</label>
+              <input id="price" type="number" inputmode="decimal" step="any" />
+            </div>
+            <div class="col hidden" id="stopCol">
+              <label class="lbl">Stop price</label>
+              <input id="stopPrice" type="number" inputmode="decimal" step="any" />
+            </div>
+          </div>
+
+          <div class="buysell">
+            <button id="buyBtn" class="btn buy">BUY</button>
+            <button id="sellBtn" class="btn sell">SELL</button>
+          </div>
+          <p id="tradeMsg" class="msg"></p>
+        </div>
+
+        <button id="flattenBtn" class="btn danger big">⛔ FLATTEN ALL</button>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Open positions</h2>
+            <button id="refreshPos" class="btn ghost sm">↻</button>
+          </div>
+          <div id="positions" class="list"><p class="muted">—</p></div>
+        </div>
+      </section>
+
+      <!-- ACCOUNTS -->
+      <section id="tab-accounts" class="tab hidden">
+        <div id="connections"></div>
+
+        <div class="card">
+          <h2>Add connection</h2>
+          <label class="lbl">Label</label>
+          <input id="cLabel" type="text" placeholder="e.g. Lucid eval #1" />
+          <div class="row">
+            <div class="col">
+              <label class="lbl">Broker</label>
+              <select id="cBroker">
+                <option value="tradovate">Tradovate</option>
+                <option value="rithmic">Rithmic (needs R|API)</option>
+                <option value="sim">Simulator (testing)</option>
+              </select>
+            </div>
+            <div class="col">
+              <label class="lbl">Environment</label>
+              <select id="cEnv">
+                <option value="demo">Demo</option>
+                <option value="live">Live</option>
+              </select>
+            </div>
+          </div>
+          <div id="credFields">
+            <label class="lbl">Username</label>
+            <input id="cUser" type="text" autocomplete="off" />
+            <label class="lbl">Password</label>
+            <input id="cPass" type="password" autocomplete="new-password" />
+            <label class="lbl">API cid <span class="muted">(blank = use .env)</span></label>
+            <input id="cCid" type="text" autocomplete="off" />
+            <label class="lbl">API secret <span class="muted">(blank = use .env)</span></label>
+            <input id="cSec" type="password" autocomplete="off" />
+          </div>
+          <button id="addConnBtn" class="btn primary">Connect</button>
+          <p id="connMsg" class="msg"></p>
+        </div>
+      </section>
+
+      <!-- ACTIVITY -->
+      <section id="tab-activity" class="tab hidden">
+        <div class="card">
+          <h2>Activity</h2>
+          <div id="activity" class="list"><p class="muted">Nothing yet.</p></div>
+        </div>
+      </section>
+
+      <!-- RISK -->
+      <section id="tab-risk" class="tab hidden">
+        <div class="card">
+          <h2>Risk controls</h2>
+          <div class="setting">
+            <span>Trading enabled</span>
+            <label class="switch"><input id="rTrading" type="checkbox" /><i></i></label>
+          </div>
+          <div class="setting">
+            <span>Max qty per master order</span>
+            <input id="rMaxOrder" class="num" type="number" inputmode="numeric" min="1" />
+          </div>
+          <div class="setting">
+            <span>Max qty per account (after multiplier)</span>
+            <input id="rMaxAccount" class="num" type="number" inputmode="numeric" min="1" />
+          </div>
+          <div class="setting">
+            <span>Confirm before live orders</span>
+            <label class="switch"><input id="rConfirm" type="checkbox" /><i></i></label>
+          </div>
+        </div>
+        <div class="card">
+          <h2>How copying works</h2>
+          <p class="muted small">
+            <b>Brain mode:</b> orders placed on the Trade tab fire on every enabled account at once,
+            scaled by each account's multiplier.<br /><br />
+            <b>Leader mode:</b> tap the ★ on one account to make it the leader. Fills on it
+            (e.g. trades you take in your normal platform) are mirrored to every other enabled
+            account. The copier never re-copies its own orders.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <nav>
+      <button data-tab="trade" class="active"><span>📈</span>Trade</button>
+      <button data-tab="accounts"><span>🔗</span>Accounts</button>
+      <button data-tab="activity"><span>🧾</span>Activity</button>
+      <button data-tab="risk"><span>🛡️</span>Risk</button>
+    </nav>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
