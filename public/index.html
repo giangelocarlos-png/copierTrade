@@ -105,9 +105,11 @@
           <input id="cLabel" type="text" placeholder="e.g. Lucid eval #1" />
           <div class="row">
             <div class="col">
-              <label class="lbl">Broker</label>
+              <label class="lbl">Platform</label>
               <select id="cBroker">
+                <option value="cqg">CQG (Lucid &amp; most CQG prop firms)</option>
                 <option value="tradovate">Tradovate</option>
+                <option value="projectx">ProjectX (TopstepX &amp; others)</option>
                 <option value="rithmic">Rithmic (needs R|API)</option>
                 <option value="sim">Simulator (testing)</option>
               </select>
@@ -120,18 +122,44 @@
               </select>
             </div>
           </div>
-          <div id="credFields">
-            <label class="lbl">Username</label>
-            <input id="cUser" type="text" autocomplete="off" />
-            <label class="lbl">Password</label>
-            <input id="cPass" type="password" autocomplete="new-password" />
-            <label class="lbl">API cid <span class="muted">(blank = use .env)</span></label>
-            <input id="cCid" type="text" autocomplete="off" />
-            <label class="lbl">API secret <span class="muted">(blank = use .env)</span></label>
-            <input id="cSec" type="password" autocomplete="off" />
-          </div>
+          <p id="brokerHint" class="hint"></p>
+          <div id="credFields"></div>
           <button id="addConnBtn" class="btn primary">Connect</button>
           <p id="connMsg" class="msg"></p>
+        </div>
+      </section>
+
+      <!-- SYMBOLS -->
+      <section id="tab-symbols" class="tab hidden">
+        <div class="card">
+          <h2>Symbol map</h2>
+          <p class="muted small">
+            You type one canonical symbol (<b>MNQU6</b>); the copier re-spells it
+            for each platform before sending. Override any row whose product your
+            broker names differently — blank restores the built-in default.
+          </p>
+          <div id="symbolMap" class="symmap"><p class="muted">Loading…</p></div>
+        </div>
+        <div class="card">
+          <h2>Add a root</h2>
+          <div class="row">
+            <div class="col">
+              <label class="lbl">Canonical root</label>
+              <input id="sRoot" type="text" placeholder="ZB" autocapitalize="characters" />
+            </div>
+            <div class="col">
+              <label class="lbl">Platform</label>
+              <select id="sBroker">
+                <option value="cqg">CQG</option>
+                <option value="tradovate">Tradovate</option>
+                <option value="projectx">ProjectX</option>
+              </select>
+            </div>
+          </div>
+          <label class="lbl">Their root</label>
+          <input id="sNative" type="text" placeholder="ZBA" autocapitalize="characters" />
+          <button id="addSymBtn" class="btn primary">Save mapping</button>
+          <p id="symMsg" class="msg"></p>
         </div>
       </section>
 
@@ -165,6 +193,29 @@
           </div>
         </div>
         <div class="card">
+          <h2>Alert webhook</h2>
+          <p class="muted small">
+            Let TradingView (or any bot) drive the brain. Send
+            <code>BUY 2 MNQU6</code>, <code>SELL 1 ESU6</code>, <code>FLATTEN</code>,
+            or JSON like <code>{"action":"buy","symbol":"MNQU6","qty":2}</code>.
+            Orders still obey every risk limit above.
+          </p>
+          <div class="setting">
+            <span>Accept webhook alerts</span>
+            <label class="switch"><input id="wEnabled" type="checkbox" /><i></i></label>
+          </div>
+          <label class="lbl">Your webhook URL</label>
+          <input id="wUrl" type="text" readonly onclick="this.select()" />
+          <div class="conn-actions">
+            <button id="wCopy" class="btn ghost sm">Copy</button>
+            <button id="wRotate" class="btn ghost sm">Rotate secret</button>
+          </div>
+          <p class="hint">
+            Anyone with this URL can trade your accounts. Only ever send it over HTTPS.
+          </p>
+        </div>
+
+        <div class="card">
           <h2>How copying works</h2>
           <p class="muted small">
             <b>Brain mode:</b> orders placed on the Trade tab fire on every enabled account at once,
@@ -180,6 +231,7 @@
     <nav>
       <button data-tab="trade" class="active"><span>📈</span>Trade</button>
       <button data-tab="accounts"><span>🔗</span>Accounts</button>
+      <button data-tab="symbols"><span>🔤</span>Symbols</button>
       <button data-tab="activity"><span>🧾</span>Activity</button>
       <button data-tab="risk"><span>🛡️</span>Risk</button>
     </nav>

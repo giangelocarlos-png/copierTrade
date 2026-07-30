@@ -54,6 +54,8 @@ async function enterApp() {
   await refreshState();
   openSocket();
   loadPositions();
+  loadSymbols().catch(() => {});
+  loadWebhook().catch(() => {});
 }
 
 // ---------- live updates ----------
@@ -279,9 +281,66 @@ $('refreshPos').onclick = loadPositions;
 
 // ---------- accounts tab ----------
 
-$('cBroker').onchange = () => {
-  $('credFields').classList.toggle('hidden', $('cBroker').value === 'sim');
+/**
+ * What each platform needs to log in. `key` is the credential name the adapter
+ * reads; `env` names the .env fallback so the hint can mention it.
+ */
+const BROKER_FORMS = {
+  cqg: {
+    hint: 'Your CQG login, plus the client_app_id CQG issues when your broker enables API access.',
+    fields: [
+      { key: 'username', label: 'CQG username', type: 'text' },
+      { key: 'password', label: 'CQG password', type: 'password' },
+      { key: 'clientAppId', label: 'client_app_id', type: 'text', env: 'CQG_CLIENT_APP_ID' },
+      { key: 'gateway', label: 'Gateway URL', type: 'text', optional: true,
+        placeholder: 'wss://demo.cqg.com:443' },
+    ],
+  },
+  tradovate: {
+    hint: 'Tradovate web trader → Application Settings → API Access gives you the cid/secret.',
+    fields: [
+      { key: 'username', label: 'Username', type: 'text' },
+      { key: 'password', label: 'Password', type: 'password' },
+      { key: 'cid', label: 'API cid', type: 'text', env: 'TRADOVATE_CID' },
+      { key: 'secret', label: 'API secret', type: 'password', env: 'TRADOVATE_SECRET' },
+    ],
+  },
+  projectx: {
+    hint: 'Covers every ProjectX-powered firm. Generate the API key in your firm\'s dashboard.',
+    fields: [
+      { key: 'firm', label: 'Firm slug', type: 'text', placeholder: 'topstepx' },
+      { key: 'username', label: 'Username', type: 'text' },
+      { key: 'apiKey', label: 'API key', type: 'password' },
+      { key: 'apiUrl', label: 'Custom API URL', type: 'text', optional: true,
+        placeholder: 'https://api.<firm>.projectx.com/api' },
+    ],
+  },
+  rithmic: {
+    hint: 'Needs R|API credentials from Rithmic (signed agreement + conformance test).',
+    fields: [
+      { key: 'username', label: 'Username', type: 'text' },
+      { key: 'password', label: 'Password', type: 'password' },
+    ],
+  },
+  sim: { hint: 'Two fake accounts with instant fills — no credentials, no risk.', fields: [] },
 };
+
+function renderCredFields() {
+  const broker = $('cBroker').value;
+  const form = BROKER_FORMS[broker] || { hint: '', fields: [] };
+  $('brokerHint').textContent = form.hint;
+  $('credFields').innerHTML = form.fields.map((f) => {
+    const note = f.env
+      ? ` <span class="muted">(blank = use ${f.env})</span>`
+      : f.optional ? ' <span class="muted">(optional)</span>' : '';
+    return `<label class="lbl">${esc(f.label)}${note}</label>
+      <input data-cred="${esc(f.key)}" type="${f.type}" autocomplete="off"
+        placeholder="${esc(f.placeholder || '')}" />`;
+  }).join('');
+}
+
+$('cBroker').onchange = renderCredFields;
+renderCredFields();
 
 $('addConnBtn').onclick = async () => {
   const msg = $('connMsg');
@@ -289,25 +348,117 @@ $('addConnBtn').onclick = async () => {
   msg.textContent = 'Connecting…';
   $('addConnBtn').disabled = true;
   try {
+    const credentials = {};
+    for (const input of document.querySelectorAll('#credFields [data-cred]')) {
+      const v = input.value.trim();
+      if (v) credentials[input.dataset.cred] = v;
+    }
     await api('POST', '/connections', {
       label: $('cLabel').value.trim() || $('cBroker').value,
       broker: $('cBroker').value,
       env: $('cEnv').value,
-      credentials: {
-        username: $('cUser').value.trim(),
-        password: $('cPass').value,
-        cid: $('cCid').value.trim() || undefined,
-        secret: $('cSec').value.trim() || undefined,
-      },
+      credentials,
     });
     msg.className = 'msg ok';
     msg.textContent = 'Connected ✔';
-    $('cLabel').value = $('cUser').value = $('cPass').value = '';
+    $('cLabel').value = '';
+    renderCredFields();
   } catch (err) {
     msg.className = 'msg bad';
     msg.textContent = err.message;
   } finally {
     $('addConnBtn').disabled = false;
+  }
+};
+
+// ---------- symbols tab ----------
+
+let symbolInfo = { brokers: [], defaults: {}, overrides: {} };
+
+async function loadSymbols() {
+  symbolInfo = await api('GET', '/symbols');
+  renderSymbolMap();
+}
+
+function renderSymbolMap() {
+  const { brokers, defaults, overrides } = symbolInfo;
+  const roots = [...new Set([...Object.keys(defaults), ...Object.keys(overrides)])].sort();
+  const head = `<div class="symrow head"><span>Root</span>${
+    brokers.map((b) => `<span>${esc(b)}</span>`).join('')}</div>`;
+
+  $('symbolMap').innerHTML = head + roots.map((root) => {
+    const cells = brokers.map((b) => {
+      const override = overrides[root]?.[b];
+      const fallback = defaults[root]?.[b] || root;
+      return `<input data-root="${esc(root)}" data-broker="${esc(b)}"
+        class="${override ? 'overridden' : ''}"
+        value="${esc(override || '')}" placeholder="${esc(fallback)}"
+        autocapitalize="characters" />`;
+    }).join('');
+    return `<div class="symrow"><span class="symroot">${esc(root)}</span>${cells}</div>`;
+  }).join('');
+}
+
+$('symbolMap').addEventListener('change', async (ev) => {
+  const el = ev.target.closest('[data-root]');
+  if (!el) return;
+  try {
+    await api('PATCH', '/symbols', {
+      root: el.dataset.root, broker: el.dataset.broker, native: el.value.trim(),
+    });
+    await loadSymbols();
+  } catch (err) { alert(err.message); }
+});
+
+$('addSymBtn').onclick = async () => {
+  const msg = $('symMsg');
+  msg.className = 'msg';
+  try {
+    await api('PATCH', '/symbols', {
+      root: $('sRoot').value.trim(),
+      broker: $('sBroker').value,
+      native: $('sNative').value.trim(),
+    });
+    $('sRoot').value = $('sNative').value = '';
+    msg.className = 'msg ok';
+    msg.textContent = 'Saved ✔';
+    await loadSymbols();
+  } catch (err) {
+    msg.className = 'msg bad';
+    msg.textContent = err.message;
+  }
+};
+
+// ---------- webhook ----------
+
+async function loadWebhook() {
+  const w = await api('GET', '/webhook');
+  $('wEnabled').checked = !!w.enabled;
+  $('wUrl').value = location.origin + w.path;
+}
+
+$('wEnabled').onchange = async () => {
+  try {
+    const w = await api('PATCH', '/webhook', { enabled: $('wEnabled').checked });
+    $('wUrl').value = location.origin + w.path;
+  } catch (err) { alert(err.message); }
+};
+
+$('wRotate').onclick = async () => {
+  if (!confirm('Rotate the webhook secret? The old URL stops working immediately.')) return;
+  try {
+    const w = await api('PATCH', '/webhook', { rotate: true });
+    $('wUrl').value = location.origin + w.path;
+  } catch (err) { alert(err.message); }
+};
+
+$('wCopy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('wUrl').value);
+    $('wCopy').textContent = 'Copied ✔';
+    setTimeout(() => { $('wCopy').textContent = 'Copy'; }, 1500);
+  } catch (_) {
+    $('wUrl').select();
   }
 };
 
@@ -326,6 +477,8 @@ document.querySelectorAll('nav button').forEach((b) => {
     document.querySelectorAll('.tab').forEach((t) => t.classList.add('hidden'));
     $(`tab-${b.dataset.tab}`).classList.remove('hidden');
     if (b.dataset.tab === 'trade') loadPositions();
+    if (b.dataset.tab === 'symbols') loadSymbols().catch(() => {});
+    if (b.dataset.tab === 'risk') loadWebhook().catch(() => {});
   };
 });
 
@@ -338,7 +491,16 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 
 if (token) {
   api('GET', '/state')
-    .then((s) => { state = s; $('login').classList.add('hidden'); $('app').classList.remove('hidden'); renderAll(); openSocket(); loadPositions(); })
+    .then((s) => {
+      state = s;
+      $('login').classList.add('hidden');
+      $('app').classList.remove('hidden');
+      renderAll();
+      openSocket();
+      loadPositions();
+      loadSymbols().catch(() => {});
+      loadWebhook().catch(() => {});
+    })
     .catch(() => showLogin());
 } else {
   showLogin();

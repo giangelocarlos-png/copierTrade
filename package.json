@@ -1,7 +1,7 @@
 {
   "name": "lucid-trade-copier",
-  "version": "1.0.0",
-  "description": "One-brain trade copier for Lucid Trading accounts (Tradovate / Rithmic) with a mobile-first web interface",
+  "version": "1.1.0",
+  "description": "One-brain trade copier for prop accounts (CQG / Tradovate / ProjectX) with a mobile-first web interface",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
@@ -13,6 +13,7 @@
   "dependencies": {
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
+    "protobufjs": "^8.7.1",
     "ws": "^8.18.0"
   },
   "license": "MIT"

@@ -182,3 +182,27 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 @media (min-width: 700px) {
   main { max-width: 640px; }
 }
+
+/* ---------- symbol map ---------- */
+.symmap { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.symrow {
+  display: grid; grid-template-columns: 54px repeat(3, 1fr);
+  gap: 6px; align-items: center;
+}
+.symrow.head { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.symrow.head span { padding-left: 4px; }
+.symroot { font-weight: 600; font-size: 14px; }
+.symrow input {
+  margin: 0; padding: 8px 10px; font-size: 14px; text-transform: uppercase;
+}
+.symrow input.overridden { border-color: var(--accent); color: var(--accent); }
+
+/* Five bottom tabs need a little more room for their labels. */
+nav button { font-size: 11px; }
+nav button span { font-size: 19px; }
+
+code {
+  background: var(--card2); border: 1px solid var(--border); border-radius: 5px;
+  padding: 1px 5px; font-size: 12px;
+}
+input[readonly] { color: var(--muted); font-size: 13px; }

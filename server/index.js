@@ -8,6 +8,7 @@ const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
 const { Store } = require('./store');
 const { CopierEngine } = require('./copier');
+const { DEFAULT_ROOT_MAP } = require('./symbols');
 
 const PORT = Number(process.env.PORT || 8420);
 const PASSCODE = process.env.UI_PASSCODE || '';
@@ -21,7 +22,9 @@ const store = new Store();
 const engine = new CopierEngine(store);
 
 const app = express();
-app.use(express.json());
+// TradingView posts alerts as text/plain as often as application/json.
+app.use(express.json({ limit: '64kb' }));
+app.use(express.text({ type: ['text/*'], limit: '64kb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // ---------- auth (simple bearer sessions) ----------
@@ -55,6 +58,29 @@ app.post('/api/login', (req, res) => {
     : expected.length === given.length && crypto.timingSafeEqual(expected, given);
   if (!ok) return res.status(401).json({ error: 'wrong passcode' });
   res.json({ token: issueToken() });
+});
+
+// ---------- inbound alerts ----------
+//
+// Declared before the bearer-token gate: TradingView cannot send an
+// Authorization header, so the unguessable secret in the path IS the
+// credential. It only accepts orders the risk panel already permits, and is
+// off until you enable it.
+
+app.post('/api/hook/:secret', async (req, res) => {
+  const { enabled, secret } = store.state.webhook;
+  if (!enabled) return res.status(404).json({ error: 'webhook disabled' });
+
+  const given = Buffer.from(String(req.params.secret || ''));
+  const expected = Buffer.from(secret);
+  const ok = given.length === expected.length && crypto.timingSafeEqual(given, expected);
+  if (!ok) return res.status(401).json({ error: 'bad webhook secret' });
+
+  try {
+    res.json({ ok: true, ...(await engine.handleWebhook(req.body)) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.use('/api', (req, res, next) => {
@@ -100,6 +126,34 @@ app.patch('/api/connections/:id/accounts/:accountId', wrap((req, res) => {
 app.patch('/api/risk', wrap((req, res) => {
   engine.updateRisk(req.body || {});
   res.json({ ok: true });
+}));
+
+app.get('/api/symbols', wrap((req, res) => {
+  res.json({
+    brokers: ['cqg', 'tradovate', 'projectx'],
+    defaults: DEFAULT_ROOT_MAP,
+    overrides: store.state.symbols,
+  });
+}));
+
+app.patch('/api/symbols', wrap((req, res) => {
+  engine.updateSymbolMapping(req.body || {});
+  res.json({ ok: true });
+}));
+
+/** The full webhook URL is only ever shown to an authenticated UI session. */
+app.get('/api/webhook', wrap((req, res) => {
+  const { enabled, secret } = store.state.webhook;
+  res.json({ enabled, path: `/api/hook/${secret}` });
+}));
+
+app.patch('/api/webhook', wrap((req, res) => {
+  const w = store.state.webhook;
+  if (req.body?.enabled != null) w.enabled = !!req.body.enabled;
+  if (req.body?.rotate) w.secret = crypto.randomBytes(24).toString('base64url');
+  store.save();
+  engine.emit('state');
+  res.json({ enabled: w.enabled, path: `/api/hook/${w.secret}` });
 }));
 
 app.post('/api/order', wrap(async (req, res) => {

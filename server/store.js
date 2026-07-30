@@ -50,22 +50,49 @@ const DEFAULTS = {
     maxAccountQty: 30,    // max contracts a single account order may reach after multiplier
     confirmLive: true,    // UI double-confirm on live accounts
   },
+  // Per-broker symbol overrides: { ZB: { cqg: 'ZBA' } }. Empty = use the
+  // built-in table in server/symbols.js.
+  symbols: {},
+  // Inbound alert endpoint (TradingView etc.). Disabled until you turn it on.
+  webhook: {
+    enabled: false,
+    secret: '',           // filled in on first boot
+  },
 };
 
 class Store {
   constructor() {
     ensureDataDir();
     this.state = this._load();
+    this.save(); // persist the generated webhook secret / any new defaults
   }
 
   _load() {
-    if (!fs.existsSync(CONFIG_FILE)) return JSON.parse(JSON.stringify(DEFAULTS));
+    const state = this._read();
+    // Every install gets its own webhook path segment; without it the endpoint
+    // would be guessable across deployments.
+    if (!state.webhook.secret) {
+      state.webhook.secret = crypto.randomBytes(24).toString('base64url');
+    }
+    return state;
+  }
+
+  _read() {
+    const defaults = () => JSON.parse(JSON.stringify(DEFAULTS));
+    if (!fs.existsSync(CONFIG_FILE)) return defaults();
     try {
       const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-      return { ...JSON.parse(JSON.stringify(DEFAULTS)), ...raw, risk: { ...DEFAULTS.risk, ...(raw.risk || {}) } };
+      const base = defaults();
+      return {
+        ...base,
+        ...raw,
+        risk: { ...base.risk, ...(raw.risk || {}) },
+        symbols: { ...base.symbols, ...(raw.symbols || {}) },
+        webhook: { ...base.webhook, ...(raw.webhook || {}) },
+      };
     } catch (err) {
       console.error('[store] failed to read config, starting fresh:', err.message);
-      return JSON.parse(JSON.stringify(DEFAULTS));
+      return defaults();
     }
   }
 

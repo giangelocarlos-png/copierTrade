@@ -3,11 +3,16 @@
 const { EventEmitter } = require('events');
 const crypto = require('crypto');
 const { TradovateAdapter } = require('./adapters/tradovate');
+const { CqgAdapter } = require('./adapters/cqg');
+const { ProjectXAdapter } = require('./adapters/projectx');
 const { RithmicAdapter } = require('./adapters/rithmic');
 const { SimAdapter } = require('./adapters/sim');
+const { toBrokerSymbol, fromBrokerSymbol, parseSymbol } = require('./symbols');
 
 const ADAPTERS = {
   tradovate: TradovateAdapter,
+  cqg: CqgAdapter,
+  projectx: ProjectXAdapter,
   rithmic: RithmicAdapter,
   sim: SimAdapter,
 };
@@ -70,8 +75,21 @@ class CopierEngine extends EventEmitter {
         accounts: c.accounts || [],
       })),
       risk: this.store.state.risk,
+      symbols: this.store.state.symbols,
+      webhook: { enabled: this.store.state.webhook.enabled },
       activity: this.activity.slice(0, 100),
     };
+  }
+
+  /**
+   * Translate a canonical symbol into one broker's notation.
+   * @returns {{symbol, root, month, year}} order fields the adapter needs
+   */
+  _symbolFor(broker, canonicalSymbol) {
+    const { native, root, month, year } = toBrokerSymbol(
+      broker, canonicalSymbol, this.store.state.symbols
+    );
+    return { symbol: native, root, month, year };
   }
 
   // ---------- connection management ----------
@@ -176,6 +194,30 @@ class CopierEngine extends EventEmitter {
     this.emit('state');
   }
 
+  /**
+   * Override how a canonical root is spelled on one broker, e.g.
+   * `{ root: 'ZB', broker: 'cqg', native: 'ZBA' }`. Passing an empty `native`
+   * clears the override and restores the built-in default.
+   */
+  updateSymbolMapping({ root, broker, native }) {
+    const canonical = String(root || '').trim().toUpperCase();
+    if (!canonical) throw new Error('root is required');
+    if (!ADAPTERS[broker]) throw new Error(`unknown broker '${broker}'`);
+
+    const map = this.store.state.symbols;
+    const value = String(native || '').trim().toUpperCase();
+    if (!value) {
+      if (map[canonical]) {
+        delete map[canonical][broker];
+        if (Object.keys(map[canonical]).length === 0) delete map[canonical];
+      }
+    } else {
+      map[canonical] = { ...(map[canonical] || {}), [broker]: value };
+    }
+    this.store.save();
+    this.emit('state');
+  }
+
   // ---------- the brain: fan-out ----------
 
   _checkRisk(qty) {
@@ -191,6 +233,7 @@ class CopierEngine extends EventEmitter {
    */
   async placeMasterOrder(order) {
     const symbol = String(order.symbol || '').trim().toUpperCase();
+    if (symbol) parseSymbol(symbol); // reject garbage before any account sees it
     const qty = Number(order.qty);
     const action = order.action === 'Sell' ? 'Sell' : 'Buy';
     const orderType = ['Market', 'Limit', 'Stop', 'StopLimit'].includes(order.orderType) ? order.orderType : 'Market';
@@ -210,9 +253,13 @@ class CopierEngine extends EventEmitter {
         if (scaledQty > r.maxAccountQty) {
           return { conn: conn.label, account: acct.name, ok: false, error: `scaled qty ${scaledQty} exceeds per-account max ${r.maxAccountQty}` };
         }
-        const res = await adapter.placeOrder(acct.id, { symbol, action, qty: scaledQty, orderType, price: order.price, stopPrice: order.stopPrice });
+        // Each platform spells the contract differently — translate per broker.
+        const sym = this._symbolFor(conn.broker, symbol);
+        const res = await adapter.placeOrder(acct.id, {
+          ...sym, action, qty: scaledQty, orderType, price: order.price, stopPrice: order.stopPrice,
+        });
         if (res.ok && res.orderId != null) this.ownOrderIds.add(res.orderId);
-        return { conn: conn.label, account: acct.name, qty: scaledQty, ...res };
+        return { conn: conn.label, account: acct.name, qty: scaledQty, symbol: sym.symbol, ...res };
       })
     );
 
@@ -277,22 +324,107 @@ class CopierEngine extends EventEmitter {
     );
     if (followers.length === 0) return;
 
+    // The fill is spelled the leader's way; canonicalise before re-spelling it
+    // for each follower's platform.
+    const canonical = fromBrokerSymbol(conn.broker, fill.symbol, this.store.state.symbols);
+
     const r = this.store.state.risk;
     const results = await Promise.all(
       followers.map(async ({ conn: fc, adapter, acct: fa }) => {
         const scaledQty = Math.max(0, Math.round(fill.qty * (fa.multiplier ?? 1)));
         if (scaledQty === 0) return { conn: fc.label, account: fa.name, skipped: true };
         if (scaledQty > r.maxAccountQty) return { conn: fc.label, account: fa.name, ok: false, error: `qty ${scaledQty} > per-account max` };
-        const res = await adapter.placeOrder(fa.id, { symbol: fill.symbol, action: fill.action, qty: scaledQty, orderType: 'Market' });
+        const sym = this._symbolFor(fc.broker, canonical);
+        const res = await adapter.placeOrder(fa.id, {
+          ...sym, action: fill.action, qty: scaledQty, orderType: 'Market',
+        });
         if (res.ok && res.orderId != null) this.ownOrderIds.add(res.orderId);
-        return { conn: fc.label, account: fa.name, qty: scaledQty, ...res };
+        return { conn: fc.label, account: fa.name, qty: scaledQty, symbol: sym.symbol, ...res };
       })
     );
     this._log({
       type: 'mirror',
-      message: `Mirrored leader ${acct.name}: ${fill.action} ${fill.qty} ${fill.symbol} @ ${fill.price} -> ${followers.length} follower(s)`,
+      message: `Mirrored leader ${acct.name}: ${fill.action} ${fill.qty} ${canonical} @ ${fill.price} -> ${followers.length} follower(s)`,
       results,
     });
+  }
+
+  // ---------- webhook intake (TradingView & friends) ----------
+
+  /**
+   * Parse an alert body into a copier action.
+   *
+   * Accepts JSON — `{"action":"buy","symbol":"MNQU6","qty":2}` — or the plain
+   * one-liner TradingView sends when you don't feel like writing JSON:
+   *
+   *   BUY 2 MNQU6
+   *   SELL 1 ESU6 LIMIT 6100.25
+   *   FLATTEN
+   */
+  static parseWebhook(body) {
+    let payload = body;
+    if (typeof payload === 'string') {
+      const text = payload.trim();
+      try {
+        payload = JSON.parse(text);
+      } catch (_) {
+        const words = text.split(/\s+/);
+        const verb = (words[0] || '').toLowerCase();
+        if (['flatten', 'close', 'exit', 'closeall'].includes(verb)) return { action: 'flatten' };
+        payload = {
+          action: verb,
+          qty: words[1],
+          symbol: words[2],
+          orderType: words[3],
+          price: words[4],
+        };
+      }
+    }
+    if (!payload || typeof payload !== 'object') throw new Error('unreadable webhook body');
+
+    const rawAction = String(payload.action ?? payload.side ?? payload.direction ?? '')
+      .trim().toLowerCase();
+    if (['flatten', 'close', 'exit', 'flat', 'closeall'].includes(rawAction)) {
+      return { action: 'flatten' };
+    }
+    if (!['buy', 'long', 'sell', 'short'].includes(rawAction)) {
+      throw new Error(`unknown webhook action '${rawAction}'`);
+    }
+
+    const orderType = String(payload.orderType ?? payload.type ?? 'Market').trim().toLowerCase();
+    const normalizedType = { market: 'Market', limit: 'Limit', stop: 'Stop', stoplimit: 'StopLimit' }[orderType]
+      || 'Market';
+
+    return {
+      action: ['buy', 'long'].includes(rawAction) ? 'Buy' : 'Sell',
+      symbol: String(payload.symbol ?? payload.ticker ?? '').trim().toUpperCase(),
+      qty: Number(payload.qty ?? payload.quantity ?? payload.size ?? payload.contracts ?? 1),
+      orderType: normalizedType,
+      price: payload.price ?? payload.limitPrice,
+      stopPrice: payload.stopPrice ?? payload.stop,
+    };
+  }
+
+  /** Run a parsed webhook through the same brain path as the UI. */
+  async handleWebhook(body) {
+    let parsed;
+    try {
+      parsed = CopierEngine.parseWebhook(body);
+    } catch (err) {
+      // Surface bad alerts in the activity feed — otherwise a malformed
+      // TradingView message just looks like the copier ignoring you.
+      this._log({ type: 'error', message: `Webhook rejected: ${err.message}` });
+      throw err;
+    }
+    if (parsed.action === 'flatten') {
+      this._log({ type: 'info', message: 'Webhook: FLATTEN ALL' });
+      return { action: 'flatten', results: await this.flattenAll() };
+    }
+    this._log({
+      type: 'info',
+      message: `Webhook: ${parsed.action} ${parsed.qty} ${parsed.symbol} ${parsed.orderType}`,
+    });
+    return { action: 'order', results: await this.placeMasterOrder(parsed) };
   }
 
   /** Reconnect every saved connection on boot (best effort). */

@@ -1,0 +1,368 @@
+// Wire-compatible subset of the CQG Web API protocol (WebAPI_2).
+//
+// CQG's full protocol is ~20 .proto files covering market data, historical
+// bars, options analytics, OTC, and exchange admin. A copier needs none of
+// that — only logon, account discovery, symbol resolution, order entry,
+// go-flat, and the order/position update stream.
+//
+// Field numbers and wire types below are taken verbatim from CQG's published
+// definitions, so these messages encode and decode against a real CQG server;
+// anything not declared here is simply skipped as an unknown field. Fields
+// CQG marks `required` are declared `optional` so a partial message still
+// round-trips instead of throwing.
+//
+// Reference: CQG Web API protocol v2.x (webapi_2, user_session_2, order_2,
+// trade_routing_2, trading_account_2, metadata_2, common/shared_1, decimal).
+
+syntax = "proto2";
+
+package cqgcopier;
+
+// ---------------------------------------------------------------- primitives
+
+// cqg.Decimal — value = significand * 10^exponent
+message Decimal {
+  optional sint64 significand = 1 [default = 0];
+  optional sint32 exponent = 2 [default = 0];
+}
+
+// google.protobuf.Timestamp
+message Timestamp {
+  optional int64 seconds = 1;
+  optional int32 nanos = 2;
+}
+
+// shared_1.Text — localizable server message
+message Text {
+  optional string key = 1;
+  optional string text = 2;
+  optional string format = 3;
+  repeated string param = 4;
+}
+
+// ------------------------------------------------------------------- session
+
+message Logon {
+  optional string user_name = 1;
+  optional string password = 2;
+  optional string one_time_password = 3;
+  optional string private_label = 4;
+  optional string client_app_id = 5;
+  optional string client_version = 6;
+  optional bool drop_concurrent_session = 7;
+  optional uint32 protocol_version_minor = 9;
+  optional uint32 protocol_version_major = 10;
+  optional string access_token = 14;
+}
+
+message LogonResult {
+  // 0 SUCCESS | 101 FAILURE | 103 NO_ONETIME_PASSWORD | 104 PASSWORD_EXPIRED
+  // 105 CONCURRENT_SESSION | 106 REDIRECTED | 107 ROUTINE_ERROR
+  // 108 ACCESS_TOKEN_EXPIRED
+  optional uint32 result_code = 1;
+  optional string base_time = 2;
+  optional string session_token = 3;
+  optional string text_message = 4;
+  optional string redirect_url = 5;
+  optional uint32 protocol_version_minor = 6;
+  optional uint32 protocol_version_major = 7;
+  optional sint32 user_id = 8;
+  optional sint64 server_time = 9;
+  optional uint32 inactivity_timeout = 10;
+}
+
+message Logoff {
+  optional string text_message = 1;
+}
+
+message LoggedOff {
+  // 1 BY_REQUEST | 2 REDIRECTED | 3 FORCED | 4 REASSIGNED
+  optional uint32 logoff_reason = 1;
+  optional string text_message = 2;
+  optional string redirect_url = 3;
+}
+
+message Ping {
+  optional string token = 1;
+  optional sint64 ping_utc_time = 2;
+}
+
+message Pong {
+  optional string token = 1;
+  optional sint64 ping_utc_time = 2;
+  optional sint64 pong_utc_time = 3;
+}
+
+message UserMessage {
+  // 1 CRITICAL_ERROR | 2 WARNING | 3 INFO | 4 LOG
+  optional uint32 message_type = 1;
+  optional string source = 2;
+  optional string subject = 3;
+  optional string text = 4;
+}
+
+// ------------------------------------------------------------------ accounts
+
+message AccountsRequest {
+  optional bool sign_responses = 1;
+}
+
+message Account {
+  optional sint32 account_id = 1;
+  optional string brokerage_account_number = 2;
+  optional string name = 3;
+  optional sint64 last_statement_date = 4;
+  optional bool is_view_only = 5;
+  optional bool is_unauthorized = 6;
+  // 1 OFFLINE | 2 DISCONNECTED | 3 CONNECTING | 4 CONNECTED
+  optional uint32 account_connection_status = 8;
+}
+
+message SalesSeries {
+  optional string number = 1;
+  optional string name = 2;
+  repeated Account accounts = 3;
+}
+
+message Brokerage {
+  optional uint32 id = 1;
+  optional string name = 2;
+  repeated SalesSeries sales_series = 3;
+  // 1 REGULAR | 2 SIM | 3 DEMO
+  optional uint32 type = 4;
+}
+
+message AccountsReport {
+  repeated Brokerage brokerages = 1;
+}
+
+// ------------------------------------------------------------------ metadata
+
+message SymbolResolutionRequest {
+  optional string symbol = 1;
+}
+
+message ContractMetadata {
+  optional uint32 contract_id = 1;
+  optional string contract_symbol = 2;
+  // price = scaled_price * correct_price_scale
+  optional double correct_price_scale = 3;
+  optional uint32 display_price_scale = 4;
+  optional string description = 5;
+  optional string title = 6;
+  optional double tick_size = 7;
+  optional string currency = 8;
+  optional double tick_value = 9;
+}
+
+message SymbolResolutionReport {
+  optional ContractMetadata contract_metadata = 1;
+  optional bool deleted = 2;
+}
+
+// ------------------------------------------------- generic information calls
+
+message InformationRequest {
+  optional uint32 id = 1;
+  optional bool subscribe = 2;
+  optional AccountsRequest accounts_request = 3;
+  optional SymbolResolutionRequest symbol_resolution_request = 4;
+}
+
+message InformationReport {
+  optional uint32 id = 1;
+  optional bool is_report_complete = 2 [default = true];
+  // 0 SUCCESS | 1 SUBSCRIBED | 2 DROPPED | 3 UPDATE | 4 DISCONNECTED
+  // 101 FAILURE | 102 INVALID_PARAMS | 104 NOT_FOUND | 105..108 limits
+  optional uint32 status_code = 3;
+  optional string text_message = 4;
+  optional AccountsReport accounts_report = 5;
+  optional SymbolResolutionReport symbol_resolution_report = 6;
+}
+
+// -------------------------------------------------------------------- orders
+
+message Order {
+  optional sint32 account_id = 1;
+  optional uint32 contract_id = 3;
+  optional string cl_order_id = 4;
+  // 1 MKT | 2 LMT | 3 STP | 4 STL | 5 CROSS
+  optional uint32 order_type = 5;
+  repeated uint32 exec_instructions = 6;
+  // 1 DAY | 2 GTC | 3 GTD | 4 GTT | 5 FAK | 6 FOK | 7 ATO | 8 ATC | 9 GFA
+  optional uint32 duration = 7;
+  // 1 BUY | 2 SELL
+  optional uint32 side = 9;
+  optional sint64 scaled_limit_price = 10;
+  optional sint64 scaled_stop_price = 11;
+  optional Timestamp when_utc_timestamp = 27;
+  optional Decimal qty = 34;
+}
+
+message NewOrder {
+  optional Order order = 1;
+  optional bool suspend = 2;
+}
+
+message AccountOrderFilter {
+  optional sint32 account_id = 1;
+  optional bool mine = 2 [default = true];
+  optional bool suspended = 3 [default = false];
+  optional uint32 side = 4;
+  optional uint32 contract_id = 5;
+}
+
+message CancelAllOrders {
+  optional string cl_order_id = 2;
+  repeated AccountOrderFilter account_order_filters = 3;
+  optional Timestamp when_utc_timestamp = 4;
+}
+
+message GoFlat {
+  repeated sint32 account_ids = 1;
+  optional Timestamp when_utc_timestamp = 2;
+}
+
+message OrderRequest {
+  optional uint32 request_id = 1;
+  optional NewOrder new_order = 2;
+  optional CancelAllOrders cancel_all_orders = 14;
+  optional GoFlat go_flat = 21;
+  optional bool is_automated = 23;
+}
+
+message OrderRequestAck {
+  optional uint32 request_id = 1;
+  optional Timestamp when = 2;
+}
+
+message OrderRequestReject {
+  optional uint32 request_id = 1;
+  optional uint32 reject_code = 2;
+  optional string text_message = 3;
+  optional Text details = 4;
+}
+
+message GoFlatStatus {
+  optional uint32 request_id = 1;
+  optional sint32 account_id = 2;
+  // 0 COMPLETED | 1 TIMED_OUT | 2 FAILED
+  optional uint32 status_code = 3;
+  optional Text details = 4;
+  optional Decimal remaining_orders_qty = 5;
+  optional Decimal remaining_positions_qty = 6;
+}
+
+message Trade {
+  optional string trade_id = 1;
+  optional uint32 contract_id = 2;
+  optional sint64 statement_date = 3;
+  optional sint64 trade_date = 5;
+  optional sint64 scaled_price = 6;
+  // 1 BUY | 2 SELL
+  optional uint32 side = 7;
+  optional Timestamp trade_utc_timestamp = 12;
+  optional double price_correct = 13;
+  optional Decimal qty = 16;
+}
+
+message TransactionStatus {
+  // 11 FILL | 13 FILL_CORRECT | 2 REJECTED | 3 ACK_PLACE | ... (shared_1)
+  optional uint32 status = 1;
+  optional uint64 trans_id = 2;
+  optional string cl_order_id = 6;
+  optional sint64 scaled_fill_price = 8;
+  repeated Trade trades = 9;
+  optional uint32 reject_code = 30;
+  optional string text_message = 33;
+  optional Timestamp trans_utc_timestamp = 40;
+  optional Decimal fill_qty = 52;
+}
+
+message OrderStatus {
+  repeated uint32 subscription_ids = 1;
+  optional bool is_snapshot = 2;
+  // 1 IN_TRANSIT | 2 REJECTED | 3 WORKING | 4 EXPIRED | 5 IN_CANCEL
+  // 6 IN_MODIFY | 7 CANCELLED | 8 FILLED | 9 SUSPENDED | 10 DISCONNECTED ...
+  optional uint32 status = 3;
+  optional string order_id = 4;
+  optional string chain_order_id = 5;
+  optional uint32 fill_cnt = 10;
+  optional Order order = 14;
+  repeated TransactionStatus transaction_statuses = 15;
+  repeated ContractMetadata contract_metadata = 19;
+  optional sint32 account_id = 20;
+  optional double avg_fill_price_correct = 27;
+  optional Decimal fill_qty = 28;
+  optional Decimal remaining_qty = 29;
+  optional string reject_message = 31;
+}
+
+// ----------------------------------------------------------------- positions
+
+message OpenPosition {
+  optional sint32 id = 1;
+  optional double price_correct = 3;
+  optional sint64 trade_date = 4;
+  optional sint64 statement_date = 5;
+  optional bool is_aggregated = 7;
+  optional bool is_short = 9;
+  optional bool is_yesterday = 10 [default = false];
+  optional Decimal qty = 12;
+}
+
+message PositionStatus {
+  repeated uint32 subscription_ids = 1;
+  optional bool is_snapshot = 2;
+  optional sint32 account_id = 3;
+  optional uint32 contract_id = 4;
+  optional bool is_short_open_position = 5;
+  repeated OpenPosition open_positions = 6;
+  optional ContractMetadata contract_metadata = 8;
+}
+
+message TradeSubscription {
+  optional uint32 id = 1;
+  // 1 ORDERS | 2 POSITIONS | 3 COLLATERAL | 4 ACCOUNT_SUMMARY
+  repeated uint32 subscription_scopes = 2;
+  // 1 ACCOUNTS | 2 SALES_SERIES | 3 BROKERAGE | 4 ALL_AUTHORIZED
+  optional uint32 publication_type = 3;
+  repeated uint32 account_ids = 4 [packed = true];
+  optional bool subscribe = 7;
+  optional bool skip_orders_snapshot = 9;
+}
+
+message TradeSubscriptionStatus {
+  optional uint32 id = 1;
+  // 0 SUCCESS | 1 DISCONNECTED | 101 FAILURE | 102..104 limits
+  optional uint32 status_code = 2;
+  optional string text_message = 3;
+  optional Text details = 4;
+}
+
+// ------------------------------------------------------------- envelope pair
+
+message ClientMsg {
+  repeated InformationRequest information_requests = 1;
+  repeated TradeSubscription trade_subscriptions = 2;
+  repeated OrderRequest order_requests = 3;
+  optional Logon logon = 100;
+  optional Logoff logoff = 102;
+  optional Ping ping = 107;
+  optional Pong pong = 108;
+}
+
+message ServerMsg {
+  repeated InformationReport information_reports = 1;
+  repeated OrderRequestReject order_request_rejects = 2;
+  repeated TradeSubscriptionStatus trade_subscription_statuses = 3;
+  repeated OrderStatus order_statuses = 5;
+  repeated PositionStatus position_statuses = 6;
+  repeated OrderRequestAck order_request_acks = 25;
+  repeated GoFlatStatus go_flat_statuses = 30;
+  optional LogonResult logon_result = 100;
+  optional LoggedOff logged_off = 102;
+  repeated UserMessage user_messages = 104;
+  optional Ping ping = 107;
+  optional Pong pong = 108;
+}
